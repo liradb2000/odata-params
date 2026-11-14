@@ -149,8 +149,10 @@ peg::parser! {
             / ['f'|'F']['a'|'A']['l'|'L']['s'|'S']['e'|'E'] { Value::Bool(false) }
 
         /// Parses a numeric value.
+        /// A decimal number: an optional minus sign (OData has no unary minus operator: subtraction is `sub`),
+        /// digits, an optional fraction and an optional exponent.
         rule number_value() -> Result<Value, ParseError>
-            = n:$(['0'..='9']+ ("." ['0'..='9']*)?) { Ok(Value::Number(BigDecimal::from_str(n).map_err(|_| ParseError::ParsingNumber)?)) }
+            = n:$("-"? ['0'..='9']+ ("." ['0'..='9']*)? (['e' | 'E'] ['+' | '-']? ['0'..='9']+)?) { Ok(Value::Number(BigDecimal::from_str(n).map_err(|_| ParseError::ParsingNumber)?)) }
 
         /// Parses a uuid value.
         rule uuid_value() -> Result<Value, ParseError>
