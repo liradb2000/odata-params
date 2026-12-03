@@ -162,7 +162,23 @@ fn write_value<W: Write>(writer: &mut W, value: &Value) -> fmt::Result {
         // Handle time values.
         Value::Time(t) => write!(writer, "{t}"),
 
-        // Handle string values, escaping single quotes.
-        Value::String(s) => write!(writer, "'{}'", s.replace('\'', "''")),
+        // Handle string values with the escapes the parser reads: `\\`, `\'`
+        // and `\n` `\r` `\t`, in one pass. Never `''` (the parser refuses it)
+        // and never `\u` (its hex run is greedy: a following hex digit would
+        // join the escape).
+        Value::String(s) => {
+            writer.write_char('\'')?;
+            for c in s.chars() {
+                match c {
+                    '\\' => writer.write_str(r"\\")?,
+                    '\'' => writer.write_str(r"\'")?,
+                    '\n' => writer.write_str(r"\n")?,
+                    '\r' => writer.write_str(r"\r")?,
+                    '\t' => writer.write_str(r"\t")?,
+                    c => writer.write_char(c)?,
+                }
+            }
+            writer.write_char('\'')
+        }
     }
 }

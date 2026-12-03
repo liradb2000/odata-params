@@ -303,3 +303,50 @@ fn null_value() {
     let result = to_query_string(&expr).expect("valid filter");
     assert_eq!(result, "description eq null");
 }
+
+/// The writer emits exactly what the parser reads: `\\`, `\'`, `\n`, `\r`,
+/// `\t`; never `''` (the parser refuses it) and never `\u`.
+#[test]
+fn string_literals_round_trip_through_the_parser() {
+    use odata_params::filters::parse_str;
+    for text in [
+        "Men's",
+        r"C:\TEMP\a",
+        r"back\nslash-n",
+        "real\nnewline",
+        "cr\r tab\t end",
+        r"\'",
+        "'",
+        "''",
+        r"\\",
+        "tail\\",
+        "uni \u{3a9} \u{1F600}",
+        "",
+    ] {
+        let expr = Expr::Compare(
+            Box::new(Expr::Identifier("name".to_owned())),
+            CompareOperator::Equal,
+            Box::new(Expr::Value(Value::String(text.to_owned()))),
+        );
+        let written = to_query_string(&expr).expect("valid filter");
+        assert!(!written.contains(r"\u"), "{written}");
+        assert_eq!(parse_str(&written).expect(&written), expr, "{written}");
+    }
+}
+
+#[test]
+fn string_literal_text_is_the_documented_escape_set() {
+    let w = |s: &str| {
+        to_query_string(&Expr::Value(Value::String(s.to_owned()))).expect("valid filter")
+    };
+    assert_eq!(w("Men's"), r"'Men\'s'");
+    assert_eq!(w(r"C:\TEMP\a"), r"'C:\\TEMP\\a'");
+    assert_eq!(w(r"\n"), r"'\\n'");
+    assert_eq!(w("a\nb\r\tc"), r"'a\nb\r\tc'");
+}
+
+/// The standard `''` stays refused, loudly.
+#[test]
+fn doubled_quote_stays_refused() {
+    assert!(odata_params::filters::parse_str("name eq 'Men''s'").is_err());
+}
