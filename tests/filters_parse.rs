@@ -710,6 +710,43 @@ fn not_needs_a_space_or_a_bracket() {
     assert_reads_as("not\ta eq 1", "not (a eq 1)");
 }
 
+/// `true`, `false` and `null` are values only as whole words.
+#[test]
+fn a_name_may_begin_with_true_false_or_null() {
+    for name in [
+        "trueNorth",
+        "trueorder",
+        "falseandroid",
+        "False_x",
+        "nullable",
+        "null.a",
+    ] {
+        assert_eq!(
+            parse_str(name).expect(name),
+            Expr::Identifier(name.to_owned())
+        );
+    }
+    let value = Expr::Value;
+    assert_eq!(
+        parse_str("(a in (true,False,null))").expect("valid filter tree"),
+        Expr::In(
+            Expr::Identifier("a".to_owned()).into(),
+            vec![
+                value(Value::Bool(true)),
+                value(Value::Bool(false)),
+                value(Value::Null)
+            ],
+        )
+    );
+    assert_eq!(
+        parse_str("true or a").expect("valid filter tree"),
+        Expr::Or(
+            value(Value::Bool(true)).into(),
+            Expr::Identifier("a".to_owned()).into(),
+        )
+    );
+}
+
 /// Every way to nest, at the limit, one past it and far past it. On a thread of
 /// the size a server gives its workers, which a deeper tree would overflow.
 #[test]

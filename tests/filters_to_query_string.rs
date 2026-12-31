@@ -376,6 +376,14 @@ fn special_characters_in_names_and_values_round_trip() {
         "color",
         "vendor",
         "brand",
+        "trueNorth",
+        "trueorder",
+        "falseandroid",
+        "False_x",
+        "nullable",
+        "null.value",
+        r"true\ north",
+        "null값",
     ];
     let values = [
         ("'R&D'", "R&D"),

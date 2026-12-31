@@ -180,8 +180,8 @@ peg::parser! {
 
         /// Parses a boolean value.
         rule bool_value() -> Value
-            = ['t'|'T']['r'|'R']['u'|'U']['e'|'E'] { Value::Bool(true) }
-            / ['f'|'F']['a'|'A']['l'|'L']['s'|'S']['e'|'E'] { Value::Bool(false) }
+            = ['t'|'T']['r'|'R']['u'|'U']['e'|'E'] word_end() { Value::Bool(true) }
+            / ['f'|'F']['a'|'A']['l'|'L']['s'|'S']['e'|'E'] word_end() { Value::Bool(false) }
 
         /// Parses a numeric value.
         /// A decimal number: an optional minus sign (OData has no unary minus operator: subtraction is `sub`),
@@ -245,7 +245,12 @@ peg::parser! {
 
         /// Parses a null value.
         rule null_value() -> Value
-            = ['n'|'N']['u'|'U']['l'|'L']['l'|'L'] { Value::Null }
+            = ['n'|'N']['u'|'U']['l'|'L']['l'|'L'] word_end() { Value::Null }
+
+        /// No character of an identifier follows: `nullable` is a name and
+        /// `trueorder` is not `true or der`.
+        rule word_end()
+            = ![c if c.is_alphanumeric() || matches!(c, '_' | '.' | '\\')]
 
         /// Parses a list of value expressions separated by commas.
         rule value_list(depth: usize) -> Result<Vec<Expr>, ParseError>
