@@ -211,7 +211,7 @@ fn string_value() {
 
 #[test]
 fn escaped_string_comparison() {
-    let filter = r"name eq '\u03A9 S\'mores'";
+    let filter = "name eq 'Ω S''mores'";
     let result = parse_str(filter).expect("valid filter tree");
 
     assert_eq!(
@@ -227,10 +227,15 @@ fn escaped_string_comparison() {
 #[test]
 fn quote_in_a_string() {
     for (literal, text) in [
-        (r"'O\'Brien'", "O'Brien"),
-        (r"'\'a\''", "'a'"),
-        (r"'C:\\temp\\'", r"C:\temp\"),
-        (r"''", ""),
+        ("'O''Brien'", "O'Brien"),
+        ("'''a'''", "'a'"),
+        ("''''", "'"),
+        ("''", ""),
+        (r"'C:\'", r"C:\"),
+        (r"'C:\new'", r"C:\new"),
+        (r"'a\/b\\c\u0041'", r"a\/b\\c\u0041"),
+        (r"'\'''", r"\'"),
+        ("'a\nb\r\tc'", "a\nb\r\tc"),
     ] {
         assert_eq!(
             parse_str(format!("name eq {literal}")).expect(literal),
@@ -241,8 +246,18 @@ fn quote_in_a_string() {
             )
         );
     }
-    for literal in ["'O''Brien'", "'O'Brien'", r"'O\'"] {
+    for literal in [r"'O\'Brien'", "'O'Brien'", "'O''"] {
         let filter = format!("name eq {literal}");
         assert!(parse_str(&filter).is_err(), "{filter}");
     }
+    assert_eq!(
+        parse_str("name in ('','a')").expect("valid filter tree"),
+        Expr::In(
+            Expr::Identifier("name".to_owned()).into(),
+            vec![
+                Expr::Value(Value::String("".to_owned())),
+                Expr::Value(Value::String("a".to_owned())),
+            ],
+        )
+    );
 }

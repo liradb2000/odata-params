@@ -159,23 +159,7 @@ fn write_value<W: Write>(writer: &mut W, value: &Value) -> fmt::Result {
         // Handle time values.
         Value::Time(t) => write!(writer, "{t}"),
 
-        // Handle string values with the escapes the parser reads: `\\`, `\'`
-        // and `\n` `\r` `\t`, in one pass. Never OData's `''`: `\'` is the
-        // agreed escape with GVCS. Never `\u`: its hex run is greedy, so a
-        // following hex digit would join the escape.
-        Value::String(s) => {
-            writer.write_char('\'')?;
-            for c in s.chars() {
-                match c {
-                    '\\' => writer.write_str(r"\\")?,
-                    '\'' => writer.write_str(r"\'")?,
-                    '\n' => writer.write_str(r"\n")?,
-                    '\r' => writer.write_str(r"\r")?,
-                    '\t' => writer.write_str(r"\t")?,
-                    c => writer.write_char(c)?,
-                }
-            }
-            writer.write_char('\'')
-        }
+        // Handle string values. As in OData, only a quote is escaped, as `''`.
+        Value::String(s) => write!(writer, "'{}'", s.replace('\'', "''")),
     }
 }

@@ -169,7 +169,7 @@ peg::parser! {
 
         /// Parses a value, which can be a string, datetime, date, time, number, boolean, or null.
         rule value() -> Result<Value, ParseError>
-            = string_value()
+            = v:string_value() { Ok(v) }
             / datetime_value()
             / date_value()
             / time_value()
@@ -238,24 +238,10 @@ peg::parser! {
         rule datetime_value() -> Result<Value, ParseError>
             = dt:datetime() { Ok(Value::DateTime(dt?)) }
 
-        /// Parses a string value enclosed in single quotes. A quote inside it is
-        /// `\'` and a backslash is `\\`. OData's `''` is refused on purpose.
-        rule string_value() -> Result<Value, ParseError>
-            = "'" s:quote_escaped_string_content()* "'" { Ok(Value::String(s.into_iter().collect::<Result<Vec<_>, _>>()?.into_iter().collect())) }
-
-        rule quote_escaped_string_content() -> Result<char, ParseError>
-            = r"\" e:escape_character() { e }
-            / c:[^'\''] { Ok(c) }
-
-        rule escape_character() -> Result<char, ParseError>
-            = "'" { Ok('\'') }
-            / "n" { Ok('\n') }
-            / "r" { Ok('\r') }
-            / "t" { Ok('\t') }
-            / r"\" { Ok('\\') }
-            / "u" sequence:$(hex()*<1,8>) {
-                u32::from_str_radix(sequence, 16).ok().and_then(char::from_u32).ok_or(ParseError::ParsingUnicodeCodePoint)
-            }
+        /// Parses a string value enclosed in single quotes. As in OData, a quote
+        /// inside it is `''` and every other character, `\` too, is itself.
+        rule string_value() -> Value
+            = "'" s:$(("''" / [^'\''])*) "'" { Value::String(s.replace("''", "'")) }
 
         /// Parses a null value.
         rule null_value() -> Value

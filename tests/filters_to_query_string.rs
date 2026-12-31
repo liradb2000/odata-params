@@ -304,14 +304,19 @@ fn null_value() {
     assert_eq!(result, "description eq null");
 }
 
-/// The writer emits exactly what the parser reads: `\\`, `\'`, `\n`, `\r`,
-/// `\t`; never `''` (the parser refuses it) and never `\u`.
+/// The writer emits exactly what the parser reads: `''` for a quote and every
+/// other character as it is.
 #[test]
 fn string_literals_round_trip_through_the_parser() {
     use odata_params::filters::parse_str;
     for text in [
         "Men's",
         r"C:\TEMP\a",
+        r"C:\new",
+        r"a\/b",
+        r"a\'b",
+        r"\",
+        "치수 '길이'",
         r"back\nslash-n",
         "real\nnewline",
         "cr\r tab\t end",
@@ -329,7 +334,6 @@ fn string_literals_round_trip_through_the_parser() {
             Box::new(Expr::Value(Value::String(text.to_owned()))),
         );
         let written = to_query_string(&expr).expect("valid filter");
-        assert!(!written.contains(r"\u"), "{written}");
         assert_eq!(parse_str(&written).expect(&written), expr, "{written}");
     }
 }
@@ -339,16 +343,70 @@ fn string_literal_text_is_the_documented_escape_set() {
     let w = |s: &str| {
         to_query_string(&Expr::Value(Value::String(s.to_owned()))).expect("valid filter")
     };
-    assert_eq!(w("Men's"), r"'Men\'s'");
-    assert_eq!(w(r"C:\TEMP\a"), r"'C:\\TEMP\\a'");
-    assert_eq!(w(r"\n"), r"'\\n'");
-    assert_eq!(w("a\nb\r\tc"), r"'a\nb\r\tc'");
+    assert_eq!(w("Men's"), "'Men''s'");
+    assert_eq!(w(r"C:\TEMP\a"), r"'C:\TEMP\a'");
+    assert_eq!(w(r"\'"), r"'\'''");
+    assert_eq!(w("a\nb\r\tc"), "'a\nb\r\tc'");
 }
 
-/// The standard `''` stays refused, loudly.
+/// In a name `\` stands before each special character and stays in the
+/// `Identifier`. In a value only the quote is special.
 #[test]
-fn doubled_quote_stays_refused() {
-    assert!(odata_params::filters::parse_str("name eq 'Men''s'").is_err());
+fn special_characters_in_names_and_values_round_trip() {
+    use odata_params::filters::parse_str;
+    let text = |s: &str| Expr::Value(Value::String(s.to_owned()));
+    let eq = |lhs: Expr, rhs: Expr| Expr::Compare(lhs.into(), CompareOperator::Equal, rhs.into());
+    let names = [
+        r"BUILDING\ NAME",
+        r"SET\.A.NAME",
+        "SET.A.NAME",
+        r"R\&D",
+        r"A\#1",
+        r"A\+B",
+        r"A\%20B",
+        r"A\=B",
+        r"A\?B",
+        r"A\/B",
+        r"A\,B",
+        r"A\'B",
+        r"A\(1\)",
+        r"A\\B",
+        r"A\ and\ B",
+        r"길이\.값",
+        "color",
+        "vendor",
+        "brand",
+    ];
+    let values = [
+        ("'R&D'", "R&D"),
+        ("'C#'", "C#"),
+        ("'A+B'", "A+B"),
+        ("'50%'", "50%"),
+        ("'100%25'", "100%25"),
+        ("'O''Brien'", "O'Brien"),
+        (r"'C:\temp'", r"C:\temp"),
+        (r"'C:\'", r"C:\"),
+    ];
+    for name in names {
+        for (literal, value) in values {
+            let contains = Expr::Function("contains".to_owned(), vec![id(name), text(value)]);
+            for (filter, expr) in [
+                (format!("{name} eq {literal}"), eq(id(name), text(value))),
+                (format!("contains({name}, {literal})"), contains),
+            ] {
+                let filter = format!("{filter} and other eq 'x'");
+                let expr = and(expr, eq(id("other"), text("x")));
+                assert_eq!(parse_str(&filter).expect(&filter), expr, "{filter}");
+                assert_eq!(to_query_string(&expr).expect("valid filter"), filter);
+            }
+        }
+    }
+}
+
+/// The former `\'` is refused, loudly.
+#[test]
+fn backslash_quote_is_refused() {
+    assert!(odata_params::filters::parse_str(r"name eq 'Men\'s'").is_err());
 }
 
 fn id(name: &str) -> Expr {
