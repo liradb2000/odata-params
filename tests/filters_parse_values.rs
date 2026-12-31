@@ -223,3 +223,26 @@ fn escaped_string_comparison() {
         )
     );
 }
+
+#[test]
+fn quote_in_a_string() {
+    for (literal, text) in [
+        (r"'O\'Brien'", "O'Brien"),
+        (r"'\'a\''", "'a'"),
+        (r"'C:\\temp\\'", r"C:\temp\"),
+        (r"''", ""),
+    ] {
+        assert_eq!(
+            parse_str(format!("name eq {literal}")).expect(literal),
+            Expr::Compare(
+                Expr::Identifier("name".to_owned()).into(),
+                Equal,
+                Expr::Value(Value::String(text.to_owned())).into()
+            )
+        );
+    }
+    for literal in ["'O''Brien'", "'O'Brien'", r"'O\'"] {
+        let filter = format!("name eq {literal}");
+        assert!(parse_str(&filter).is_err(), "{filter}");
+    }
+}

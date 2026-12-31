@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use thiserror::Error;
 use uuid::Uuid;
 
-pub use parse::parse_str;
+pub use parse::{parse_str, MAX_DEPTH};
 pub use to_query_string::{to_query_string, write_query_string};
 
 /// This alias is to make the rename to ParseError a non-breaking change.
@@ -24,6 +24,10 @@ pub enum ParseError {
     /// Error during general parsing.
     #[error("Error during general parsing.")]
     Parsing,
+
+    /// The filter has more than [`MAX_DEPTH`] levels.
+    #[error("The filter is nested too deeply: at most {MAX_DEPTH} levels are allowed.")]
+    TooDeep,
 
     /// Error parsing a UUID.
     #[error("Error parsing a UUID.")]

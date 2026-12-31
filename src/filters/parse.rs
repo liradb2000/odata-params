@@ -1,12 +1,21 @@
 use super::{CompareOperator, Expr, LambdaOperator, ParseError, Value};
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime, Utc};
+use std::cell::Cell;
 use std::str::FromStr;
 use uuid::Uuid;
+
+/// The most levels a filter may have. A bracket, a `not`, a call, a lambda and
+/// an `in` list are one level each, and so is every `and` and `or` in a chain,
+/// which nests to the right. Every step that walks the tree recurses once per
+/// level, and running out of stack ends the whole process: a debug build of cms
+/// does so at about 300 levels on a 2 MiB thread.
+pub const MAX_DEPTH: usize = 100;
 
 /// Parses an OData v4 `$filter` expression string into an `Expr` AST.
 ///
 /// A result containing the parsed `Expr` on success, or an `Error` on failure.
+/// A filter of more than [`MAX_DEPTH`] levels is refused as `TooDeep`.
 ///
 /// ```
 /// use odata_params::filters::parse_str;
@@ -15,7 +24,9 @@ use uuid::Uuid;
 /// let result = parse_str(filter).expect("valid filter tree");
 /// ```
 pub fn parse_str(query: impl AsRef<str>) -> Result<Expr, ParseError> {
-    match odata_filter::parse_str(query.as_ref().trim()) {
+    let too_deep = Cell::new(false);
+    match odata_filter::parse_str(query.as_ref().trim(), &too_deep) {
+        _ if too_deep.get() => Err(ParseError::TooDeep),
         Ok(expr) => expr,
         Err(_error) => Err(ParseError::Parsing),
     }
@@ -29,39 +40,63 @@ enum AfterValueExpr {
 
 peg::parser! {
     /// Parses OData v4 `$filter` expressions.
-    grammar odata_filter() for str {
-        use super::{Expr, CompareOperator, LambdaOperator, Value, ParseError};
+    /// `too_deep` is set once a filter has more than `MAX_DEPTH` levels. The
+    /// `depth` of a rule is how many more levels it may open.
+    grammar odata_filter(too_deep: &Cell<bool>) for str {
+        use super::{Expr, CompareOperator, LambdaOperator, Value, ParseError, MAX_DEPTH};
 
         /// Entry point for parsing a filter expression string.
         pub(super) rule parse_str() -> Result<Expr, ParseError>
-            = filter()
+            = filter(MAX_DEPTH)
 
-        /// Parses a filter expression.
-        rule filter() -> Result<Expr, ParseError>
-            = "not" _ e:filter() { Ok(Expr::Not(Box::new(e?))) }
-            / l:any_expr() _ "or" _ r:filter() { Ok(Expr::Or(Box::new(l?), Box::new(r?))) }
-            / l:any_expr() _ "and" _ r:filter() { Ok(Expr::And(Box::new(l?), Box::new(r?))) }
-            / any_expr()
+        /// Opens one more level: the depth left inside it.
+        rule level(depth: usize) -> usize
+            = {? depth.checked_sub(1).ok_or_else(|| { too_deep.set(true); "fewer levels" }) }
+
+        /// Parses a filter expression. As in OData, `not` binds tighter than
+        /// `and`, and `and` tighter than `or`. `A or B or C` nests to the right.
+        rule filter(depth: usize) -> Result<Expr, ParseError>
+            = l:and_expr(depth) r:(_ "or" _ d:level(depth) r:filter(d) { r })? {
+                match r {
+                    Some(r) => Ok(Expr::Or(Box::new(l?), Box::new(r?))),
+                    None => l,
+                }
+            }
+
+        /// Parses the operands of an `or`. `A and B and C` nests to the right.
+        rule and_expr(depth: usize) -> Result<Expr, ParseError>
+            = l:not_expr(depth) r:(_ "and" _ d:level(depth) r:and_expr(d) { r })? {
+                match r {
+                    Some(r) => Ok(Expr::And(Box::new(l?), Box::new(r?))),
+                    None => l,
+                }
+            }
+
+        /// Parses the operands of an `and`. A space or bracket must follow
+        /// `not`, so that `notes` is an identifier.
+        rule not_expr(depth: usize) -> Result<Expr, ParseError>
+            = "not" &[' '|'\t'|'\n'|'\r'|'('] _ d:level(depth) e:not_expr(d) { Ok(Expr::Not(Box::new(e?))) }
+            / any_expr(depth)
 
         /// Parses any expression, including grouped expressions and value expressions.
-        rule any_expr() -> Result<Expr, ParseError>
-            = "(" _ e:filter() _ ")" { e }
-            / l:value_expr() _ r:after_value_expr() { Ok(match r? {
+        rule any_expr(depth: usize) -> Result<Expr, ParseError>
+            = "(" _ d:level(depth) e:filter(d) _ ")" { e }
+            / l:value_expr(depth) _ r:after_value_expr(depth) { Ok(match r? {
                 AfterValueExpr::Compare(op, r) => Expr::Compare(Box::new(l?), op, r),
                 AfterValueExpr::In(r) => Expr::In(Box::new(l?), r),
                 AfterValueExpr::End => l?,
             }) }
 
         /// Parses an expression that comes after a value.
-        rule after_value_expr() -> Result<AfterValueExpr, ParseError>
-            = op:comparison_op() _ r:value_expr() { Ok(AfterValueExpr::Compare(op, Box::new(r?))) }
-            / "in" _ "(" _ r:filter_list() _ ")" { Ok(AfterValueExpr::In(r?)) }
+        rule after_value_expr(depth: usize) -> Result<AfterValueExpr, ParseError>
+            = op:comparison_op() _ r:value_expr(depth) { Ok(AfterValueExpr::Compare(op, Box::new(r?))) }
+            / "in" _ "(" _ d:level(depth) r:filter_list(d) _ ")" { Ok(AfterValueExpr::In(r?)) }
             / { Ok(AfterValueExpr::End) }
 
         /// Parses a value expression, which can be a function call, a lambda, a value, an alias, or an identifier.
-        rule value_expr() -> Result<Expr, ParseError>
-            = function_call()
-            / lambda_expr()
+        rule value_expr(depth: usize) -> Result<Expr, ParseError>
+            = function_call(depth)
+            / lambda_expr(depth)
             / v:value() { Ok(Expr::Value(v?)) }
             / alias_expr()
             / i:identifier() { Ok(Expr::Identifier(i)) }
@@ -77,12 +112,12 @@ peg::parser! {
             / "has" { CompareOperator::Has }
 
         /// Parses a function call with a name and arguments.
-        rule function_call() -> Result<Expr, ParseError>
-            = f:identifier() _ "(" _ l:filter_list() _ ")" { Ok(Expr::Function(f, l?)) }
+        rule function_call(depth: usize) -> Result<Expr, ParseError>
+            = f:identifier() _ "(" _ d:level(depth) l:filter_list(d) _ ")" { Ok(Expr::Function(f, l?)) }
 
         /// Parses a lambda expression (any/all).
-        rule lambda_expr() -> Result<Expr, ParseError>
-            = i:identifier() "/" method:lambda_method() "(" _ v:identifier() _ ":" _ e:filter() _ ")" {
+        rule lambda_expr(depth: usize) -> Result<Expr, ParseError>
+            = i:identifier() "/" method:lambda_method() "(" _ v:identifier() _ ":" _ d:level(depth) e:filter(d) _ ")" {
                 Ok(Expr::Lambda(Box::new(Expr::Identifier(i)), method, v, Box::new(e?)))
             }
 
@@ -203,7 +238,8 @@ peg::parser! {
         rule datetime_value() -> Result<Value, ParseError>
             = dt:datetime() { Ok(Value::DateTime(dt?)) }
 
-        /// Parses a string value enclosed in single quotes.
+        /// Parses a string value enclosed in single quotes. A quote inside it is
+        /// `\'` and a backslash is `\\`. OData's `''` is refused on purpose.
         rule string_value() -> Result<Value, ParseError>
             = "'" s:quote_escaped_string_content()* "'" { Ok(Value::String(s.into_iter().collect::<Result<Vec<_>, _>>()?.into_iter().collect())) }
 
@@ -226,12 +262,12 @@ peg::parser! {
             = ['n'|'N']['u'|'U']['l'|'L']['l'|'L'] { Value::Null }
 
         /// Parses a list of value expressions separated by commas.
-        rule value_list() -> Result<Vec<Expr>, ParseError>
-            = v:value_expr() ** ( _ "," _ ) { v.into_iter().collect() }
+        rule value_list(depth: usize) -> Result<Vec<Expr>, ParseError>
+            = v:value_expr(depth) ** ( _ "," _ ) { v.into_iter().collect() }
 
         /// Parses a list of filter expressions separated by commas.
-        rule filter_list() -> Result<Vec<Expr>, ParseError>
-            = v:filter() ** ( _ "," _ ) { v.into_iter().collect() }
+        rule filter_list(depth: usize) -> Result<Vec<Expr>, ParseError>
+            = v:filter(depth) ** ( _ "," _ ) { v.into_iter().collect() }
 
         /// Matches zero or more whitespace characters.
         rule _()

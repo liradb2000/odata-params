@@ -350,3 +350,76 @@ fn string_literal_text_is_the_documented_escape_set() {
 fn doubled_quote_stays_refused() {
     assert!(odata_params::filters::parse_str("name eq 'Men''s'").is_err());
 }
+
+fn id(name: &str) -> Expr {
+    Expr::Identifier(name.to_owned())
+}
+
+fn and(lhs: Expr, rhs: Expr) -> Expr {
+    Expr::And(lhs.into(), rhs.into())
+}
+
+fn or(lhs: Expr, rhs: Expr) -> Expr {
+    Expr::Or(lhs.into(), rhs.into())
+}
+
+fn not(expr: Expr) -> Expr {
+    Expr::Not(expr.into())
+}
+
+#[test]
+fn brackets_only_where_needed() {
+    let (a, b, c) = (|| id("a"), || id("b"), || id("c"));
+    for (expr, text) in [
+        (and(a(), and(b(), c())), "a and b and c"),
+        (and(and(a(), b()), c()), "a and b and c"),
+        (or(a(), or(b(), c())), "a or b or c"),
+        (or(or(a(), b()), c()), "a or b or c"),
+        (and(or(a(), b()), c()), "(a or b) and c"),
+        (and(a(), or(b(), c())), "a and (b or c)"),
+        (not(and(a(), b())), "not (a and b)"),
+        (not(or(a(), b())), "not (a or b)"),
+        (not(and(a(), and(b(), c()))), "not (a and b and c)"),
+        (and(not(a()), b()), "not a and b"),
+    ] {
+        assert_eq!(to_query_string(&expr).expect("valid filter"), text);
+    }
+}
+
+/// Every tree of `and`, `or` and `not` up to two joins deep.
+#[test]
+fn printing_and_parsing_again_keeps_the_meaning() {
+    fn holds(expr: &Expr, row: u8) -> bool {
+        match expr {
+            Expr::And(lhs, rhs) => holds(lhs, row) && holds(rhs, row),
+            Expr::Or(lhs, rhs) => holds(lhs, row) || holds(rhs, row),
+            Expr::Not(expr) => !holds(expr, row),
+            Expr::Identifier(name) => row & (1 << (name.as_bytes()[0] - b'a')) != 0,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    let mut trees = vec![id("a"), id("b"), id("c")];
+    for _ in 0..2 {
+        let smaller = trees.clone();
+        trees.extend(smaller.iter().cloned().map(not));
+        for lhs in &smaller {
+            for rhs in &smaller {
+                trees.push(and(lhs.clone(), rhs.clone()));
+                trees.push(or(lhs.clone(), rhs.clone()));
+            }
+        }
+    }
+
+    for tree in &trees {
+        let written = to_query_string(tree).expect("valid filter");
+        let parsed = odata_params::filters::parse_str(&written).expect(&written);
+        for row in 0..8 {
+            assert_eq!(
+                holds(&parsed, row),
+                holds(tree, row),
+                "{tree:?} -> {written}"
+            );
+        }
+    }
+}

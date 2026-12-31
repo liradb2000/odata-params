@@ -1,6 +1,6 @@
 use odata_params::bigdecimal::BigDecimal;
 use odata_params::filters::CompareOperator::*;
-use odata_params::filters::{parse_str, Expr, LambdaOperator, Value};
+use odata_params::filters::{parse_str, Expr, LambdaOperator, ParseError, Value, MAX_DEPTH};
 use std::str::FromStr;
 
 #[test]
@@ -656,4 +656,87 @@ fn multiple_nested_functions() {
             .into()
         )
     );
+}
+
+/// Asserts that a filter without brackets reads as the one with them.
+#[track_caller]
+fn assert_reads_as(filter: &str, bracketed: &str) {
+    assert_eq!(
+        parse_str(filter).expect(filter),
+        parse_str(bracketed).expect(bracketed),
+        "{filter}"
+    );
+}
+
+#[test]
+fn and_binds_tighter_than_or() {
+    assert_reads_as(
+        "a eq 1 and b eq 2 or c eq 3",
+        "(a eq 1 and b eq 2) or c eq 3",
+    );
+    assert_reads_as(
+        "a eq 1 or b eq 2 and c eq 3",
+        "a eq 1 or (b eq 2 and c eq 3)",
+    );
+    assert_reads_as("a and b or c and d", "(a and b) or (c and d)");
+    assert_reads_as("f(a and b or c)", "f((a and b) or c)");
+    assert_reads_as("x/any(v:v and b or c)", "x/any(v:(v and b) or c)");
+}
+
+#[test]
+fn not_binds_tighter_than_and_and_or() {
+    assert_reads_as("not a eq 1 and b eq 2", "(not (a eq 1)) and b eq 2");
+    assert_reads_as("not a eq 1 or b eq 2", "(not (a eq 1)) or b eq 2");
+    assert_reads_as("not (a or b) and c", "(not (a or b)) and c");
+    assert_reads_as("a and not b or c", "(a and (not b)) or c");
+    assert_reads_as("not not a and b", "(not (not a)) and b");
+}
+
+#[test]
+fn not_needs_a_space_or_a_bracket() {
+    for name in ["notes", "not_before", "nothing", "not1"] {
+        assert_eq!(
+            parse_str(format!("{name} eq 'x'")).expect(name),
+            Expr::Compare(
+                Expr::Identifier(name.to_owned()).into(),
+                Equal,
+                Expr::Value(Value::String("x".to_owned())).into()
+            )
+        );
+    }
+    assert_reads_as("a and notes eq 'x'", "a and (notes eq 'x')");
+    assert_reads_as("not notes eq 'x'", "not (notes eq 'x')");
+    assert_reads_as("not(a eq 1)", "not (a eq 1)");
+    assert_reads_as("not\ta eq 1", "not (a eq 1)");
+}
+
+/// Every way to nest, at the limit, one past it and far past it. On a thread of
+/// the size a server gives its workers, which a deeper tree would overflow.
+#[test]
+fn too_many_levels_are_refused() {
+    let nest = |open: &str, close: &str, n: usize| open.repeat(n) + "a" + &close.repeat(n);
+    let check = move || {
+        for (open, close) in [
+            ("(", ")"),
+            ("not ", ""),
+            ("a and ", ""),
+            ("a or ", ""),
+            ("f(", ")"),
+            ("x/any(v:", ")"),
+            ("a in (", ")"),
+        ] {
+            assert!(parse_str(nest(open, close, MAX_DEPTH)).is_ok(), "{open}");
+            for n in [MAX_DEPTH + 1, 100_000] {
+                let filter = nest(open, close, n);
+                assert_eq!(parse_str(filter), Err(ParseError::TooDeep), "{open}");
+            }
+        }
+        // Side by side is not deeper.
+        assert!(parse_str(format!("a in ({})", vec!["(1)"; 5000].join(", "))).is_ok());
+        // At the limit `not` must not turn into a name.
+        let filter = "not ".repeat(MAX_DEPTH + 1) + "in (1)";
+        assert_eq!(parse_str(filter), Err(ParseError::TooDeep));
+    };
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    thread.spawn(check).unwrap().join().unwrap();
 }

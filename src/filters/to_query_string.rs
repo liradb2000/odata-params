@@ -33,44 +33,41 @@ pub fn write_query_string<W: Write>(writer: &mut W, expr: &Expr) -> fmt::Result 
     write_string(writer, expr, false)
 }
 
-fn write_string<W: Write>(writer: &mut W, expr: &Expr, recursive_call: bool) -> fmt::Result {
+/// `brackets` puts brackets around an `and` or an `or`.
+fn write_string<W: Write>(writer: &mut W, expr: &Expr, brackets: bool) -> fmt::Result {
     match expr {
         // Handle logical OR expressions.
         Expr::Or(lhs, rhs) => {
-            // The recursive_call value is used here to not wrap the entire
-            // output query in parentheses when the root `Expr` is an `Or`.
-            if recursive_call {
+            if brackets {
                 write!(writer, "(")?;
             }
 
-            write_string(writer, lhs, true)?;
+            // `A or B or C` needs no brackets.
+            write_string(writer, lhs, !matches!(**lhs, Expr::Or(..)))?;
             write!(writer, " or ")?;
+            write_string(writer, rhs, !matches!(**rhs, Expr::Or(..)))?;
 
-            if recursive_call {
-                write_string(writer, rhs, true)?;
-                write!(writer, ")")
-            } else {
-                write_string(writer, rhs, true)
+            if brackets {
+                write!(writer, ")")?;
             }
+            Ok(())
         }
 
         // Handle logical AND expressions.
         Expr::And(lhs, rhs) => {
-            // The recursive_call value is used here to not wrap the entire
-            // output query in parentheses when the root `Expr` is an `Or`.
-            if recursive_call {
+            if brackets {
                 write!(writer, "(")?;
             }
 
-            write_string(writer, lhs, true)?;
+            // `A and B and C` needs no brackets.
+            write_string(writer, lhs, !matches!(**lhs, Expr::And(..)))?;
             write!(writer, " and ")?;
+            write_string(writer, rhs, !matches!(**rhs, Expr::And(..)))?;
 
-            if recursive_call {
-                write_string(writer, rhs, true)?;
-                write!(writer, ")")
-            } else {
-                write_string(writer, rhs, true)
+            if brackets {
+                write!(writer, ")")?;
             }
+            Ok(())
         }
 
         // Handle comparison expressions.
@@ -163,9 +160,9 @@ fn write_value<W: Write>(writer: &mut W, value: &Value) -> fmt::Result {
         Value::Time(t) => write!(writer, "{t}"),
 
         // Handle string values with the escapes the parser reads: `\\`, `\'`
-        // and `\n` `\r` `\t`, in one pass. Never `''` (the parser refuses it)
-        // and never `\u` (its hex run is greedy: a following hex digit would
-        // join the escape).
+        // and `\n` `\r` `\t`, in one pass. Never OData's `''`: `\'` is the
+        // agreed escape with GVCS. Never `\u`: its hex run is greedy, so a
+        // following hex digit would join the escape.
         Value::String(s) => {
             writer.write_char('\'')?;
             for c in s.chars() {
